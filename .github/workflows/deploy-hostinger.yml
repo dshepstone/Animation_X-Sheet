@@ -1,0 +1,94 @@
+# Uploads the app to https://animationxsheet.com/app/ whenever main changes
+# (for example when a pull request is merged). It can also be run by hand from
+# the Actions tab with "Run workflow".
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   HOSTINGER_FTP_SERVER   - Hostinger server name, the one on its certificate
+#   HOSTINGER_FTP_USERNAME - FTP username for animationxsheet.com
+#   HOSTINGER_FTP_PASSWORD - password for that FTP account
+#
+# Only the app folder is touched. The rest of the site is in another repository.
+# Files on the server that this workflow did not upload are never removed.
+
+name: Deploy to Hostinger
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-hostinger
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FTP_SERVER: ${{ secrets.HOSTINGER_FTP_SERVER }}
+      FTP_USERNAME: ${{ secrets.HOSTINGER_FTP_USERNAME }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check the app files
+        run: |
+          for f in js/*.js docs/js/*.js; do node --check "$f"; done
+          grep -q '<title>Animation X-Sheet' index.html
+          grep -oE '(src|href)="(js|css)/[^"]+"' index.html | cut -d'"' -f2 | while read -r f; do test -s "$f"; done
+
+      # The FTP login can open in the home folder or in public_html. Find the
+      # folder that already holds the app, and stop if it isn't there.
+      - name: Find the app folder
+        id: target
+        env:
+          FTP_PASSWORD: ${{ secrets.HOSTINGER_FTP_PASSWORD }}
+        run: |
+          for v in FTP_SERVER FTP_USERNAME FTP_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::Add the HOSTINGER_$v secret first"; exit 1; }
+          done
+          # The certificate covers the server name, but its DNS points elsewhere.
+          ip=$(getent ahostsv4 animationxsheet.com | awk 'NR == 1 { print $1 }')
+          test -n "$ip"
+          printf '%s %s\n' "$ip" "$FTP_SERVER" | sudo tee -a /etc/hosts >/dev/null
+          curl -fsS --ssl-reqd --list-only --user "$FTP_USERNAME:$FTP_PASSWORD" "ftp://$FTP_SERVER/" >/dev/null
+          for dir in domains/animationxsheet.com/public_html/app/ app/ public_html/app/; do
+            page=$(curl -fsS --ssl-reqd --user "$FTP_USERNAME:$FTP_PASSWORD" "ftp://$FTP_SERVER/${dir}index.html" 2>/dev/null) || continue
+            if grep -q '<title>Animation X-Sheet' <<< "$page"; then
+              echo "dir=$dir" >> "$GITHUB_OUTPUT"
+              echo "::notice title=App folder::$dir"
+              exit 0
+            fi
+          done
+          echo "::error::This FTP login can't see the Animation X-Sheet app folder"
+          exit 1
+
+      - name: Upload to Hostinger
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.HOSTINGER_FTP_SERVER }}
+          protocol: ftps
+          security: strict
+          username: ${{ secrets.HOSTINGER_FTP_USERNAME }}
+          password: ${{ secrets.HOSTINGER_FTP_PASSWORD }}
+          local-dir: ./
+          server-dir: ${{ steps.target.outputs.dir }}
+          exclude: |
+            **/.git*
+            **/.git*/**
+            website/**
+            **/.ftp-deploy-sync-state*.json
+
+      - name: Confirm the live app
+        run: |
+          for f in index.html js/exportHandler.js; do
+            curl -fsS --retry 3 "https://animationxsheet.com/app/$f?v=$GITHUB_SHA" -o /tmp/live
+            cmp <(tr -d '\r' < "$f") <(tr -d '\r' < /tmp/live) || { echo "::error::$f on the live site does not match main"; exit 1; }
+          done
+          echo "::notice title=Live::https://animationxsheet.com/app/ matches main"
