@@ -345,7 +345,7 @@ window.XSheetApp.ExportHandler = {
         }
 
         const actualTheadHeight = passedOriginalTheadHeight || this.exportTable.querySelector('thead')?.offsetHeight || 50;
-        const tableBodyHeight = this.projectData.frameCount * originalRowHeight;
+        const tableBodyHeight = this.exportTable.querySelector('tbody')?.offsetHeight || this.projectData.frameCount * originalRowHeight;
 
         const waveformCanvas = document.createElement('canvas');
         waveformCanvas.id = "exportWaveformCanvas_debug";
@@ -387,16 +387,19 @@ window.XSheetApp.ExportHandler = {
         if (numPoints === 0) return;
         ctx.strokeStyle = '#333333'; ctx.lineWidth = 1;
         const maxAmpDeflection = (width / 2) * 0.9;
+        // One row is one frame, so the audio only covers the rows it lasts for.
+        const fps = this.projectData.metadata.fps || 24;
+        const audioHeight = (audioDuration * fps / this.projectData.frameCount) * height;
         ctx.beginPath(); let pathStarted = false;
         for (let i = 0; i < numPoints; i++) {
             const pointTime = (i / (numPoints - 1 || 1)) * audioDuration;
-            const yPos = (pointTime / audioDuration) * height;
+            const yPos = (pointTime / audioDuration) * audioHeight;
             const amplitude = wData[i]; const xPos = centerX + (amplitude * maxAmpDeflection);
             if (!pathStarted) { ctx.moveTo(xPos, yPos); pathStarted = true; } else { ctx.lineTo(xPos, yPos); }
         }
         for (let i = numPoints - 1; i >= 0; i--) {
             const pointTime = (i / (numPoints - 1 || 1)) * audioDuration;
-            const yPos = (pointTime / audioDuration) * height;
+            const yPos = (pointTime / audioDuration) * audioHeight;
             const amplitude = wData[i]; const xPos = centerX - (amplitude * maxAmpDeflection);
             ctx.lineTo(xPos, yPos);
         }
